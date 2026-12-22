@@ -13,7 +13,7 @@ env:
 jobs:
   cek:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +25,23 @@ jobs:
           wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -O godot.zip
           unzip -q godot.zip -d "$RUNNER_TEMP"
           echo "GODOT=$RUNNER_TEMP/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
-          PROJ=$(dirname "$(find . -name project.godot | head -1)")
+          FILE=$(find . -name project.godot | head -1)
+          if [ -z "$FILE" ]; then
+            ZIP=$(ls -1 *.zip 2>/dev/null | sort -V | tail -1)
+            if [ -n "$ZIP" ]; then
+              echo "Membuka $ZIP"
+              unzip -q "$ZIP" -d dari_zip
+              FILE=$(find dari_zip -name project.godot | head -1)
+            fi
+          fi
+          if [ -z "$FILE" ]; then
+            echo "::error::project.godot tidak ada di repo. Isi repo:"
+            ls -la
+            exit 1
+          fi
+          echo "Proyek: $FILE"
+          "$RUNNER_TEMP/Godot_v${GODOT_VERSION}_linux.x86_64" --version
+          PROJ=$(dirname "$FILE")
           echo "PROJ=$(realpath "$PROJ")" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/log"
 
@@ -33,6 +49,7 @@ jobs:
         run: |
           timeout 600 "$GODOT" --headless --path "$PROJ" --import > log/1_import.log 2>&1 || echo "IMPORT GAGAL" >> log/1_import.log
           cat log/1_import.log
+          if grep -q "IMPORT GAGAL" log/1_import.log; then exit 1; fi
 
       - name: Cek sintaks semua script
         run: |
@@ -53,7 +70,13 @@ jobs:
           func wait(s: float) -> void:
               await create_timer(s).timeout
 
+          func watchdog() -> void:
+              await create_timer(240.0, true, false, true).timeout
+              print("GAGAL: tes tidak selesai dalam 4 menit")
+              quit(1)
+
           func run() -> void:
+              watchdog()
               var chapter := int(OS.get_cmdline_user_args()[0])
               var m = load("res://main.tscn").instantiate()
               root.add_child(m)
@@ -66,7 +89,7 @@ jobs:
               print("LANGKAH: lewati cerita")
               m.cine.hush()
               m.cine.finish()
-              for i in 90:
+              for i in 75:
                   await wait(1.0)
                   if m.cine.on:
                       print("LANGKAH: adegan muncul, dilewati")
@@ -106,7 +129,7 @@ jobs:
       - name: Main otomatis tanpa gambar (cari error script)
         run: |
           for bab in 1 2; do
-            timeout 600 "$GODOT" --headless --path "$PROJ" -s res://tes_otomatis.gd -- $bab > log/3_logika_bab$bab.log 2>&1
+            timeout 270 "$GODOT" --headless --path "$PROJ" -s res://tes_otomatis.gd -- $bab > log/3_logika_bab$bab.log 2>&1
             echo "KODE KELUAR: $?" >> log/3_logika_bab$bab.log
           done
         shell: bash {0}
@@ -114,7 +137,7 @@ jobs:
       - name: Main otomatis dengan gambar (cari crash)
         run: |
           for bab in 1 2; do
-            LIBGL_ALWAYS_SOFTWARE=1 timeout 900 xvfb-run -a "$GODOT" --path "$PROJ" --rendering-driver opengl3 --audio-driver Dummy --verbose -s res://tes_otomatis.gd -- $bab > log/4_grafis_bab$bab.log 2>&1
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 270 xvfb-run -a "$GODOT" --path "$PROJ" --rendering-driver opengl3 --audio-driver Dummy --verbose -s res://tes_otomatis.gd -- $bab > log/4_grafis_bab$bab.log 2>&1
             echo "KODE KELUAR: $?" >> log/4_grafis_bab$bab.log
           done
         shell: bash {0}
@@ -122,6 +145,10 @@ jobs:
       - name: Rangkuman
         if: always()
         run: |
+          if [ ! -f log/3_logika_bab1.log ]; then
+            echo "Tes belum sempat jalan, lihat langkah yang merah." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           gagal=0
           {
             echo "## Hasil cek"
